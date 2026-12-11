@@ -1,0 +1,141 @@
+name: Sparrow VPN build
+
+# Builds the test APK (sing-box core + our helper inside) and checks it on Android 4.4 and 8.0 emulators.
+# Optional secret SUB_URL (a subscription link): then the test also loads servers, pings them,
+# connects to the fastest one and checks the internet through the VPN.
+# Everything ends up in ONE artifact: SPARROW-VPN-RESULTS (APK, SUMMARY.txt, screenshots, logs).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build sing-box (latest release)
+        run: |
+          TAG=$(git ls-remote --tags --refs https://github.com/SagerNet/sing-box.git \
+            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "sing-box $TAG"
+          git clone -q --depth 1 --branch "$TAG" https://github.com/SagerNet/sing-box.git /tmp/sb
+          cd /tmp/sb
+          LIBS=$GITHUB_WORKSPACE/apps/sparrow-vpn/app/src/main/jniLibs
+          for a in "386 x86" "arm armeabi-v7a"; do
+            set -- $a
+            mkdir -p $LIBS/$2
+            CGO_ENABLED=0 GOOS=linux GOARCH=$1 GOARM=7 go build -trimpath -tags with_utls,with_quic \
+              -ldflags "-s -w" -o $LIBS/$2/libsingbox.so ./cmd/sing-box
+          done
+          ls -l $LIBS/*/
+
+      - name: Build the helper (fetch + tun2socks)
+        working-directory: apps/sparrow-vpn/helper
+        run: |
+          go mod tidy
+          LIBS=$GITHUB_WORKSPACE/apps/sparrow-vpn/app/src/main/jniLibs
+          for a in "386 x86" "arm armeabi-v7a"; do
+            set -- $a
+            CGO_ENABLED=0 GOOS=linux GOARCH=$1 GOARM=7 go build -trimpath -ldflags "-s -w" \
+              -o $LIBS/$2/libsprhelper.so .
+          done
+          ls -l $LIBS/*/
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build the APK
+        run: |
+          gradle -p apps/sparrow-vpn assembleDebug --no-daemon
+          cp apps/sparrow-vpn/app/build/outputs/apk/debug/app-debug.apk sparrow-vpn.apk
+          ls -l sparrow-vpn.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmp-apk
+          retention-days: 1
+          path: sparrow-vpn.apk
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [19, 26]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tmp-apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run in the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SUB_URL: ${{ secrets.SUB_URL }}
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86
+          target: default
+          script: bash apps/sparrow-vpn/ci/emu_test.sh ${{ matrix.api-level }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tmp-test-${{ matrix.api-level }}
+          retention-days: 1
+          path: out
+
+  collect:
+    needs: [build, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tmp-*
+          path: all
+          merge-multiple: true
+
+      - name: Build SUMMARY.txt
+        run: |
+          grep -h '^RESULT' all/*/results.txt | sort > all/SUMMARY.txt || echo "no results found" > all/SUMMARY.txt
+          cat all/SUMMARY.txt
+          { echo '```'; cat all/SUMMARY.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SPARROW-VPN-RESULTS
+          path: all
+
+      - name: Remove the temporary artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts \
+              --jq '.artifacts[] | select(.name | startswith("tmp-")) | .id'); do
+            gh api -X DELETE repos/${{ github.repository }}/actions/artifacts/$id
+          done
