@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.sparrow.vpn'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.sparrow.vpn'
+        minSdk 19
+        targetSdk 28
+        versionCode 1
+        versionName '0.1-test'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    // cores are executables named lib*.so: they must be unpacked to nativeLibraryDir to be runnable
+    packaging { jniLibs { useLegacyPackaging true } }
+    lint { abortOnError false; checkReleaseBuilds false }
+}
