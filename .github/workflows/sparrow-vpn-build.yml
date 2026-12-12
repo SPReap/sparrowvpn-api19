@@ -14,6 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Unpack SparrowVPN-0.2.zip if it was uploaded as a single file
+        if: ${{ hashFiles('SparrowVPN-0.2.zip') != '' }}
+        run: unzip -o -q SparrowVPN-0.2.zip
+
       - uses: actions/setup-go@v5
         with:
           go-version: stable
@@ -31,7 +35,7 @@ jobs:
             set -- $a
             mkdir -p $LIBS/$2
             CGO_ENABLED=0 GOOS=linux GOARCH=$1 GOARM=7 go build -trimpath -tags with_utls,with_quic \
-              -ldflags "-s -w" -o $LIBS/$2/libsingbox.so ./cmd/sing-box
+              -ldflags "-s -w -X github.com/sagernet/sing-box/constant.Version=${TAG#v}" -o $LIBS/$2/libsingbox.so ./cmd/sing-box
           done
           ls -l $LIBS/*/
 
@@ -77,6 +81,10 @@ jobs:
         api-level: [19]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Unpack SparrowVPN-0.2.zip if it was uploaded as a single file
+        if: ${{ hashFiles('SparrowVPN-0.2.zip') != '' }}
+        run: unzip -o -q SparrowVPN-0.2.zip
 
       - uses: actions/download-artifact@v4
         with:
